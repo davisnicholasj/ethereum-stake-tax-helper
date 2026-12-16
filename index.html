@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ethereum Staking Tax Helper</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <h1>Ethereum Staking Tax Helper</h1>
+      <p class="subtitle">Calculate your US staking income for a given tax year &mdash; consensus &amp; execution layer rewards.</p>
+    </div>
+  </header>
+
+  <main>
+    <!-- INPUT CARD -->
+    <section class="card" id="input-card">
+      <h2>Step 1 &mdash; Identify your validators</h2>
+
+      <div class="field-group">
+        <label for="validator-indices">Validator index numbers <span class="hint">(comma-separated, e.g. 12345, 67890)</span></label>
+        <textarea id="validator-indices" rows="3" placeholder="12345, 67890, 11111"></textarea>
+      </div>
+
+      <div class="or-divider"><span>or</span></div>
+
+      <div class="field-group">
+        <label for="withdrawal-address">Withdrawal / fee recipient address <span class="hint">(0x&hellip;)</span></label>
+        <input type="text" id="withdrawal-address" placeholder="0xAbCd..." autocomplete="off" spellcheck="false" />
+        <p class="field-note">We will look up all validators associated with this address.</p>
+      </div>
+
+      <h2 class="step-header">Step 2 &mdash; Select tax year</h2>
+
+      <div class="field-group field-inline">
+        <label for="tax-year">Tax year</label>
+        <select id="tax-year"></select>
+        <span id="year-note" class="field-note year-note"></span>
+      </div>
+
+      <div class="action-row">
+        <button id="calculate-btn" class="btn-primary">Calculate Rewards</button>
+      </div>
+
+      <p id="input-error" class="error-msg" hidden></p>
+    </section>
+
+    <!-- PROGRESS CARD -->
+    <section class="card" id="progress-card" hidden>
+      <h2>Fetching data&hellip;</h2>
+      <p id="progress-label" class="progress-label">Initializing&hellip;</p>
+      <div class="progress-bar-track">
+        <div class="progress-bar-fill" id="progress-bar"></div>
+      </div>
+      <p class="progress-note">
+        Data is cached locally after the first fetch &mdash; subsequent runs for the same year are instant.
+      </p>
+      <button id="cancel-btn" class="btn-secondary">Cancel</button>
+    </section>
+
+    <!-- RESULTS CARD -->
+    <section class="card" id="results-card" hidden>
+      <h2>Results <span id="results-year-label"></span></h2>
+
+      <div class="stats-grid">
+        <div class="stat-box">
+          <div class="stat-label">Consensus rewards</div>
+          <div class="stat-value" id="stat-consensus-eth">0.00000000 ETH</div>
+          <div class="stat-sub" id="stat-consensus-usd">$0.00</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Execution rewards</div>
+          <div class="stat-value" id="stat-execution-eth">0.00000000 ETH</div>
+          <div class="stat-sub" id="stat-execution-usd">$0.00</div>
+        </div>
+        <div class="stat-box stat-box--total">
+          <div class="stat-label">Total staking income</div>
+          <div class="stat-value" id="stat-total-eth">0.00000000 ETH</div>
+          <div class="stat-sub" id="stat-total-usd">$0.00</div>
+        </div>
+      </div>
+
+      <p id="execution-notice" class="notice" hidden></p>
+
+      <div class="action-row">
+        <button id="download-btn" class="btn-primary">Download CSV</button>
+        <button id="reset-btn" class="btn-secondary">Start Over</button>
+      </div>
+
+      <details id="preview-details">
+        <summary>Preview data (<span id="preview-count">0</span> rows)</summary>
+        <div class="table-scroll">
+          <table id="preview-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Type</th>
+                <th>Validator</th>
+                <th>Reward ETH</th>
+                <th>ETH Price (USD)</th>
+                <th>Income (USD)</th>
+              </tr>
+            </thead>
+            <tbody id="preview-body"></tbody>
+          </table>
+        </div>
+        <p class="table-note">Showing first 50 rows. Download CSV for full dataset.</p>
+      </details>
+    </section>
+  </main>
+
+  <footer>
+    <p>
+      <strong>Disclaimer:</strong> This tool is provided for informational purposes only and does not constitute tax advice.
+      Consult a qualified tax professional for guidance specific to your situation.
+      Data sourced from <a href="https://beaconcha.in" target="_blank" rel="noopener">Beaconcha.in</a> and
+      <a href="https://www.coingecko.com" target="_blank" rel="noopener">CoinGecko</a>.
+      Capital gains from ETH disposal are outside the scope of this tool.
+    </p>
+    <p class="footer-credit">
+      Inspired by <a href="https://github.com/serenita-org/ethstaker.tax" target="_blank" rel="noopener">ethstaker.tax</a> (archived).
+      Open source &mdash; <a href="https://github.com/davisnicholasj/ethereum-stake-tax-helper" target="_blank" rel="noopener">GitHub</a>.
+    </p>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
