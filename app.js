@@ -13,7 +13,29 @@ const CACHE_VERSION   = 2;
 const MERGE_SLOT      = 4700013;    // Sep 15, 2022 — first post-merge slot
 
 const BEACONCHAIN = 'https://beaconcha.in/api/v1';
-const COINGECKO   = 'https://api.coingecko.com/api/v3';
+const COINBASE    = 'https://api.exchange.coinbase.com';
+
+// ============================================================
+// API KEY MANAGEMENT
+// ============================================================
+
+const API_KEY_STORAGE = 'eth-tax-beaconchain-apikey';
+
+function getApiKey() {
+  return localStorage.getItem(API_KEY_STORAGE) || '';
+}
+
+function saveApiKey(key) {
+  if (key) localStorage.setItem(API_KEY_STORAGE, key);
+}
+
+/** Appends the API key to a Beaconcha.in URL as a query parameter. */
+function withKey(url) {
+  const key = getApiKey();
+  if (!key) return url;
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}apikey=${encodeURIComponent(key)}`;
+}
 
 // ============================================================
 // EPOCH / TIME UTILITIES
@@ -136,7 +158,7 @@ async function fetchValidatorInfo(indices) {
   const hit = cacheGet(key);
   if (hit) return hit;
 
-  const data = await apiFetch(`${BEACONCHAIN}/validator/${indices.join(',')}`);
+  const data = await apiFetch(withKey(`${BEACONCHAIN}/validator/${indices.join(',')}`));
   if (data.status !== 'OK') throw new Error('Beaconcha.in: could not load validator info.');
 
   const result = Array.isArray(data.data) ? data.data : [data.data];
@@ -152,7 +174,7 @@ async function fetchValidatorsByAddress(address) {
   const hit = cacheGet(key);
   if (hit) return hit;
 
-  const data = await apiFetch(`${BEACONCHAIN}/validator/eth1/${address}`);
+  const data = await apiFetch(withKey(`${BEACONCHAIN}/validator/eth1/${address}`));
   if (data.status !== 'OK') throw new Error('No validators found for that address.');
 
   const result = Array.isArray(data.data) ? data.data : [data.data];
@@ -174,7 +196,7 @@ async function fetchBalancePage(validatorIndex, offset, limit = 100) {
   if (hit) return hit;
 
   const data = await apiFetch(
-    `${BEACONCHAIN}/validator/${validatorIndex}/balancehistory?limit=${limit}&offset=${offset}`
+    withKey(`${BEACONCHAIN}/validator/${validatorIndex}/balancehistory?limit=${limit}&offset=${offset}`)
   );
   if (data.status !== 'OK' || !data.data) return [];
 
@@ -270,7 +292,7 @@ async function fetchProposalsForYear(validatorIndex, year) {
   while (true) {
     checkCancelled();
     const data = await apiFetch(
-      `${BEACONCHAIN}/validator/${validatorIndex}/proposals?limit=${LIMIT}&offset=${offset}`
+      withKey(`${BEACONCHAIN}/validator/${validatorIndex}/proposals?limit=${LIMIT}&offset=${offset}`)
     );
     if (data.status !== 'OK' || !data.data || !data.data.length) break;
 
@@ -301,30 +323,53 @@ async function fetchProposalsForYear(validatorIndex, year) {
 }
 
 // ============================================================
-// COINGECKO — ETH/USD PRICE HISTORY
+// COINBASE EXCHANGE — ETH/USD PRICE HISTORY
 // ============================================================
 
+/**
+ * Fetches daily ETH/USD closing prices for a full calendar year
+ * from the Coinbase Exchange public candles API (no key required).
+ *
+ * Endpoint returns max 300 candles per request, descending order:
+ *   [unix_seconds, low, high, open, close, volume]
+ *
+ * We page forward through the year in 300-day windows.
+ */
 async function fetchEthPrices(year) {
-  const ck = cacheKey('prices', year);
+  const ck = cacheKey('prices-cb', year);
   const hit = cacheGet(ck);
   if (hit) return hit;
 
-  const from = Math.floor(Date.UTC(year, 0, 1) / 1000);
-  const to   = Math.floor(Date.UTC(year + 1, 0, 1) / 1000);
+  const yearStart = Date.UTC(year, 0, 1);
+  const yearEnd   = Date.UTC(year + 1, 0, 1);
+  const WINDOW_MS = 300 * 86400 * 1000; // 300-day window per request
+  const GRANULARITY = 86400;            // daily candles
 
-  const data = await apiFetch(
-    `${COINGECKO}/coins/ethereum/market_chart/range?vs_currency=usd&from=${from}&to=${to}`
-  );
-
-  if (!data.prices) throw new Error('CoinGecko did not return price data.');
-
-  // Build a { 'YYYY-MM-DD': closingPrice } map.
-  // CoinGecko returns multiple data points per day; last one per day wins.
   const map = {};
-  for (const [tsMs, price] of data.prices) {
-    const date = new Date(tsMs).toISOString().slice(0, 10);
-    map[date] = price;
+  let windowStart = yearStart;
+
+  while (windowStart < yearEnd) {
+    const windowEnd = Math.min(windowStart + WINDOW_MS, yearEnd);
+
+    const start = new Date(windowStart).toISOString();
+    const end   = new Date(windowEnd).toISOString();
+
+    const data = await apiFetch(
+      `${COINBASE}/products/ETH-USD/candles?granularity=${GRANULARITY}&start=${start}&end=${end}`
+    );
+
+    if (!Array.isArray(data)) throw new Error('Coinbase API returned an unexpected response.');
+
+    for (const [ts, , , , close] of data) {
+      const date = new Date(ts * 1000).toISOString().slice(0, 10);
+      // Keep the first value seen per date (candles are newest-first)
+      if (!map[date]) map[date] = close;
+    }
+
+    windowStart = windowEnd;
   }
+
+  if (!Object.keys(map).length) throw new Error('No price data returned from Coinbase for that year.');
 
   const isCurrentYear = year === new Date().getFullYear();
   cacheSet(ck, map, isCurrentYear ? DAY_MS : YEAR_MS);
@@ -739,12 +784,22 @@ async function runCalculation(validatorIndices, year) {
 document.addEventListener('DOMContentLoaded', () => {
   populateYearDropdown();
 
+  // Pre-fill API key from localStorage and save on change
+  const apiKeyInput = $('api-key');
+  apiKeyInput.value = getApiKey();
+  apiKeyInput.addEventListener('input', () => saveApiKey(apiKeyInput.value.trim()));
+
   $('calculate-btn').addEventListener('click', async () => {
     hideError();
 
     const indicesRaw = $('validator-indices').value.trim();
     const addressRaw = $('withdrawal-address').value.trim();
     const year       = parseInt($('tax-year').value);
+
+    if (!getApiKey()) {
+      showError('A Beaconcha.in API key is required. Get a free one at beaconcha.in/user/settings.');
+      return;
+    }
 
     if (!indicesRaw && !addressRaw) {
       showError('Enter at least one validator index or a withdrawal address.');

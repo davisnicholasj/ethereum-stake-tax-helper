@@ -17,7 +17,15 @@
   <main>
     <!-- INPUT CARD -->
     <section class="card" id="input-card">
-      <h2>Step 1 &mdash; Identify your validators</h2>
+      <h2>Step 1 &mdash; Beaconcha.in API key</h2>
+
+      <div class="field-group">
+        <label for="api-key">API key <span class="hint">(<a href="https://beaconcha.in/user/settings" target="_blank" rel="noopener">get a free key at beaconcha.in</a>)</span></label>
+        <input type="password" id="api-key" placeholder="Paste your API key here" autocomplete="off" spellcheck="false" />
+        <p class="field-note">Stored only in your browser. Never sent anywhere except beaconcha.in.</p>
+      </div>
+
+      <h2 class="step-header">Step 2 &mdash; Identify your validators</h2>
 
       <div class="field-group">
         <label for="validator-indices">Validator index numbers <span class="hint">(comma-separated, e.g. 12345, 67890)</span></label>
@@ -32,7 +40,7 @@
         <p class="field-note">We will look up all validators associated with this address.</p>
       </div>
 
-      <h2 class="step-header">Step 2 &mdash; Select tax year</h2>
+      <h2 class="step-header">Step 3 &mdash; Select tax year</h2>
 
       <div class="field-group field-inline">
         <label for="tax-year">Tax year</label>
@@ -116,7 +124,7 @@
       <strong>Disclaimer:</strong> This tool is provided for informational purposes only and does not constitute tax advice.
       Consult a qualified tax professional for guidance specific to your situation.
       Data sourced from <a href="https://beaconcha.in" target="_blank" rel="noopener">Beaconcha.in</a> and
-      <a href="https://www.coingecko.com" target="_blank" rel="noopener">CoinGecko</a>.
+      <a href="https://www.coinbase.com" target="_blank" rel="noopener">Coinbase Exchange</a>.
       Capital gains from ETH disposal are outside the scope of this tool.
     </p>
     <p class="footer-credit">
