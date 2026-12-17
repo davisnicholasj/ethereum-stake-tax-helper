@@ -17,30 +17,23 @@
   <main>
     <!-- INPUT CARD -->
     <section class="card" id="input-card">
-      <h2>Step 1 &mdash; Beaconcha.in API key</h2>
+      <h2>Step 1 &mdash; Enter your staking address</h2>
 
       <div class="field-group">
-        <label for="api-key">API key <span class="hint">(<a href="https://beaconcha.in/user/settings" target="_blank" rel="noopener">get a free key at beaconcha.in</a>)</span></label>
-        <input type="password" id="api-key" placeholder="Paste your API key here" autocomplete="off" spellcheck="false" />
-        <p class="field-note">Stored only in your browser. Never sent anywhere except beaconcha.in.</p>
+        <label for="staking-address">
+          Withdrawal / fee recipient address <span class="hint">(0x&hellip;)</span>
+        </label>
+        <input type="text" id="staking-address" placeholder="0xAbCd..." autocomplete="off" spellcheck="false" />
+        <p class="field-note">
+          This is the address your staking rewards are paid to. For most solo stakers,
+          the withdrawal address and fee recipient are the same address.
+          No API key required &mdash; data sourced from
+          <a href="https://eth.blockscout.com" target="_blank" rel="noopener">Blockscout</a> and
+          <a href="https://www.coinbase.com" target="_blank" rel="noopener">Coinbase Exchange</a>.
+        </p>
       </div>
 
-      <h2 class="step-header">Step 2 &mdash; Identify your validators</h2>
-
-      <div class="field-group">
-        <label for="validator-indices">Validator index numbers <span class="hint">(comma-separated, e.g. 12345, 67890)</span></label>
-        <textarea id="validator-indices" rows="3" placeholder="12345, 67890, 11111"></textarea>
-      </div>
-
-      <div class="or-divider"><span>or</span></div>
-
-      <div class="field-group">
-        <label for="withdrawal-address">Withdrawal / fee recipient address <span class="hint">(0x&hellip;)</span></label>
-        <input type="text" id="withdrawal-address" placeholder="0xAbCd..." autocomplete="off" spellcheck="false" />
-        <p class="field-note">We will look up all validators associated with this address.</p>
-      </div>
-
-      <h2 class="step-header">Step 3 &mdash; Select tax year</h2>
+      <h2 class="step-header">Step 2 &mdash; Select tax year</h2>
 
       <div class="field-group field-inline">
         <label for="tax-year">Tax year</label>
@@ -63,7 +56,7 @@
         <div class="progress-bar-fill" id="progress-bar"></div>
       </div>
       <p class="progress-note">
-        Data is cached locally after the first fetch &mdash; subsequent runs for the same year are instant.
+        Results are cached locally &mdash; repeat lookups for the same address and year are instant.
       </p>
       <button id="cancel-btn" class="btn-secondary">Cancel</button>
     </section>
@@ -123,8 +116,7 @@
     <p>
       <strong>Disclaimer:</strong> This tool is provided for informational purposes only and does not constitute tax advice.
       Consult a qualified tax professional for guidance specific to your situation.
-      Data sourced from <a href="https://beaconcha.in" target="_blank" rel="noopener">Beaconcha.in</a> and
-      <a href="https://www.coinbase.com" target="_blank" rel="noopener">Coinbase Exchange</a>.
+      Consensus rewards are reported at withdrawal date (post-April 2023 only).
       Capital gains from ETH disposal are outside the scope of this tool.
     </p>
     <p class="footer-credit">
