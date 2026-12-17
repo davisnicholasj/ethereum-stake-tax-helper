@@ -4,16 +4,15 @@
 // CONSTANTS
 // ============================================================
 
-const BLOCKSCOUT  = 'https://eth.blockscout.com/api/v2';
-const COINBASE    = 'https://api.exchange.coinbase.com';
+const BLOCKSCOUT   = 'https://eth.blockscout.com/api/v2';
+const COINBASE     = 'https://api.exchange.coinbase.com';
 
-// Sep 15 2022 06:42:59 UTC — first post-merge slot
-const MERGE_TS    = 1663224179;
-// Apr 12 2023 22:27:35 UTC — Shanghai/Capella activation (withdrawals enabled)
-const SHANGHAI_TS = 1681338455;
-
-const WEI     = 1e18;
-const CACHE_VERSION = 3;
+const GENESIS_TIME    = 1606824023; // Dec 1 2020 12:00:23 UTC
+const SLOT_DURATION   = 12;         // seconds
+const GWEI            = 1e9;
+const WEI             = 1e18;
+const MERGE_TS        = 1663224179; // Sep 15 2022 — first post-merge slot
+const CACHE_VERSION   = 4;
 
 // ============================================================
 // CACHE
@@ -43,7 +42,40 @@ const DAY_MS  = 86_400_000;
 const YEAR_MS = 365 * DAY_MS;
 
 // ============================================================
-// CANCELLATION
+// ALCHEMY KEY MANAGEMENT
+// ============================================================
+
+const ALCHEMY_KEY_STORAGE = 'eth-tax-alchemy-key';
+
+function getAlchemyKey() {
+  return localStorage.getItem(ALCHEMY_KEY_STORAGE) || '';
+}
+
+function saveAlchemyKey(key) {
+  if (key) localStorage.setItem(ALCHEMY_KEY_STORAGE, key.trim());
+  else localStorage.removeItem(ALCHEMY_KEY_STORAGE);
+}
+
+function alchemyBase() {
+  return `https://eth-mainnetbeacon.g.alchemy.com/v2/${getAlchemyKey()}`;
+}
+
+// ============================================================
+// SLOT / EPOCH MATH
+// ============================================================
+
+/**
+ * Returns the beacon chain slot number at the start of a given UTC date.
+ * Uses the standard formula: slot = floor((unix_ts - genesis) / slot_duration)
+ */
+function dateToSlot(year, month, day) {
+  const ts = Date.UTC(year, month, day) / 1000; // month is 0-indexed
+  if (ts <= GENESIS_TIME) return 0;
+  return Math.floor((ts - GENESIS_TIME) / SLOT_DURATION);
+}
+
+// ============================================================
+// CANCELLATION + RATE-LIMITED FETCH
 // ============================================================
 
 let cancelled = false;
@@ -51,10 +83,6 @@ let cancelled = false;
 function checkCancelled() {
   if (cancelled) throw new Error('CANCELLED');
 }
-
-// ============================================================
-// RATE-LIMITED FETCH
-// ============================================================
 
 let lastFetchAt = 0;
 const FETCH_INTERVAL_MS = 200;
@@ -88,74 +116,121 @@ function sleep(ms) {
 }
 
 // ============================================================
-// BLOCKSCOUT — CONSENSUS REWARDS (WITHDRAWALS)
+// VALIDATOR DISCOVERY (from Blockscout withdrawals)
 // ============================================================
 
 /**
- * Fetches all beacon chain withdrawal sweeps to `address` within `year`.
- * These represent consensus layer staking rewards automatically swept
- * post-Shanghai (April 2023). Returns array of Blockscout withdrawal objects.
+ * Discovers unique validator indices associated with an address by scanning
+ * its beacon chain withdrawal history on Blockscout.
+ * Returns a sorted array of validator index numbers.
  */
-async function fetchWithdrawals(address, year) {
-  const ck = cacheKey('withdrawals', address.toLowerCase(), year);
+async function discoverValidatorIndices(address) {
+  const ck  = cacheKey('valindices', address.toLowerCase());
   const hit = cacheGet(ck);
   if (hit) return hit;
 
-  const yearStart = Date.UTC(year, 0, 1) / 1000;
-  const yearEnd   = Date.UTC(year + 1, 0, 1) / 1000;
-
-  const all    = [];
+  const seen   = new Set();
   let   cursor = null;
-  let   page   = 0;
+  let   pages  = 0;
 
-  while (true) {
+  while (pages < 20) { // cap at 20 pages to avoid runaway
     checkCancelled();
     let url = `${BLOCKSCOUT}/addresses/${address}/withdrawals`;
     if (cursor) url += `?${new URLSearchParams(cursor)}`;
 
     const data = await apiFetch(url);
-    page++;
+    pages++;
 
     if (!data.items || !data.items.length) break;
+    data.items.forEach(w => seen.add(w.validator_index));
 
-    let haveOlderThanYear = false;
-
-    for (const w of data.items) {
-      const ts = new Date(w.timestamp).getTime() / 1000;
-      if (ts >= yearStart && ts < yearEnd) {
-        all.push(w);
-      }
-      if (ts < yearStart) haveOlderThanYear = true;
-    }
-
-    if (haveOlderThanYear || !data.next_page_params) break;
-
+    if (!data.next_page_params) break;
     cursor = data.next_page_params;
-
-    if (page % 5 === 0) {
-      setProgressLabel(`Fetching consensus withdrawals… (${all.length} so far)`);
-    }
   }
 
-  const isCurrentYear = year === new Date().getFullYear();
-  cacheSet(ck, all, isCurrentYear ? DAY_MS : YEAR_MS);
-  return all;
+  const result = [...seen].sort((a, b) => a - b);
+  if (result.length) cacheSet(ck, result, DAY_MS);
+  return result;
+}
+
+// ============================================================
+// ALCHEMY BEACON — DAILY BALANCE QUERIES
+// ============================================================
+
+/**
+ * Fetches the balance (in Gwei) for one or more validators at a specific slot.
+ * Uses the standard Ethereum Beacon API batch endpoint.
+ * Returns { validatorIndex (number): balanceGwei (number) }
+ */
+async function fetchBalancesAtSlot(slot, validatorIndices) {
+  const ck  = cacheKey('slot', slot, validatorIndices.join(','));
+  const hit = cacheGet(ck);
+  if (hit) return hit;
+
+  const ids  = validatorIndices.join(',');
+  const data = await apiFetch(`${alchemyBase()}/eth/v1/beacon/states/${slot}/validators?id=${ids}`);
+
+  if (!data.data) throw new Error(`Alchemy returned no validator data for slot ${slot}.`);
+
+  const result = {};
+  for (const v of data.data) {
+    result[Number(v.index)] = Number(v.balance); // balance in Gwei
+  }
+
+  // Cache finalized slots indefinitely; unfinalized for 1 hour
+  const finalized = data.finalized === true;
+  cacheSet(ck, result, finalized ? YEAR_MS * 10 : DAY_MS);
+  return result;
+}
+
+/**
+ * Fetches one balance snapshot per UTC day for the entire year, plus Dec 31
+ * of the prior year as the opening baseline.
+ *
+ * Returns an array of { date, balances: { validatorIndex: gwei } } objects
+ * sorted chronologically.
+ */
+async function fetchYearlyDailyBalances(validatorIndices, year, onProgress) {
+  const ck  = cacheKey('yearbal', validatorIndices.join(','), year);
+  const hit = cacheGet(ck);
+  if (hit) return hit;
+
+  const days = [];
+
+  // Dec 31 of prior year as the opening baseline for Jan 1 deltas
+  days.push({ year: year - 1, month: 11, day: 31 }); // month 11 = December (0-indexed)
+
+  // Every day of the target year
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInYear = isLeap ? 366 : 365;
+  const start = new Date(Date.UTC(year, 0, 1));
+  for (let d = 0; d < daysInYear; d++) {
+    const dt = new Date(start.getTime() + d * DAY_MS);
+    days.push({ year: dt.getUTCFullYear(), month: dt.getUTCMonth(), day: dt.getUTCDate() });
+  }
+
+  const snapshots = [];
+
+  for (let i = 0; i < days.length; i++) {
+    checkCancelled();
+    const { year: y, month: m, day: d } = days[i];
+    const slot     = dateToSlot(y, m, d);
+    const dateStr  = new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10);
+    const balances = await fetchBalancesAtSlot(slot, validatorIndices);
+
+    snapshots.push({ date: dateStr, balances });
+
+    if (onProgress) onProgress((i + 1) / days.length);
+  }
+
+  cacheSet(ck, snapshots, DAY_MS);
+  return snapshots;
 }
 
 // ============================================================
 // BLOCKSCOUT — EXECUTION REWARDS (INCOMING TRANSACTIONS)
 // ============================================================
 
-/**
- * Fetches execution layer rewards for `address` within `year`.
- * Post-merge block proposals pay the fee recipient as a regular ETH transfer.
- *
- * Filters applied:
- *  - Only post-merge transactions (Sep 15 2022+)
- *  - Only transactions with ETH value > 0
- *  - Excludes deposits >= 10 ETH (initial 32 ETH stake appears here)
- *  - Only successful transactions
- */
 async function fetchExecutionRewards(address, year) {
   const ck = cacheKey('execrewards', address.toLowerCase(), year);
   const hit = cacheGet(ck);
@@ -179,19 +254,14 @@ async function fetchExecutionRewards(address, year) {
 
     for (const tx of data.items) {
       const ts = new Date(tx.timestamp).getTime() / 1000;
-
-      if (ts < MERGE_TS) { haveOlderThanYear = true; continue; }
-      if (ts < yearStart || ts >= yearEnd) {
-        if (ts < yearStart) haveOlderThanYear = true;
-        continue;
-      }
+      if (ts < MERGE_TS)       { haveOlderThanYear = true; continue; }
+      if (ts < yearStart)      { haveOlderThanYear = true; continue; }
+      if (ts >= yearEnd)       continue;
       if (tx.status !== 'ok') continue;
 
       const value = BigInt(tx.value || '0');
-      if (value === 0n) continue;
-
-      const ethValue = Number(value) / WEI;
-      if (ethValue >= 10) continue; // Exclude initial deposit (32 ETH)
+      if (value === 0n)        continue;
+      if (Number(value) / WEI >= 10) continue; // exclude 32 ETH deposit
 
       all.push(tx);
     }
@@ -209,11 +279,6 @@ async function fetchExecutionRewards(address, year) {
 // COINBASE EXCHANGE — ETH/USD PRICE HISTORY
 // ============================================================
 
-/**
- * Fetches daily ETH/USD closing prices for `year` from Coinbase Exchange.
- * No API key required. Returns { 'YYYY-MM-DD': closePrice } map.
- * Pages through the year in 300-day windows (Coinbase max per request).
- */
 async function fetchEthPrices(year) {
   const ck = cacheKey('prices-cb', year);
   const hit = cacheGet(ck);
@@ -237,10 +302,9 @@ async function fetchEthPrices(year) {
 
     if (!Array.isArray(data)) throw new Error('Unexpected response from Coinbase price API.');
 
-    // Candles: [unix_seconds, low, high, open, close, volume] — newest first
     for (const [ts, , , , close] of data) {
       const date = new Date(ts * 1000).toISOString().slice(0, 10);
-      if (!map[date]) map[date] = close; // first seen = newest candle for that day
+      if (!map[date]) map[date] = close;
     }
 
     windowStart = windowEnd;
@@ -257,23 +321,48 @@ async function fetchEthPrices(year) {
 // REWARD CALCULATION
 // ============================================================
 
-function calcConsensusRewards(withdrawals, priceMap) {
+/**
+ * Computes daily consensus rewards from Alchemy balance snapshots.
+ *
+ * reward_D = max(0, balance_D_gwei - balance_{D-1}_gwei)
+ *
+ * Positive deltas = staking rewards accrued.
+ * Negative deltas = withdrawal sweeps or penalties — not income, ignored.
+ * Activation day (prev balance = 0) is skipped to avoid counting 32 ETH deposit.
+ */
+function calcConsensusRewards(snapshots, priceMap, year) {
   const rows = [];
+  const yearPrefix = `${year}-`;
 
-  for (const w of withdrawals) {
-    const date     = w.timestamp.slice(0, 10);
-    const rewardEth = parseInt(w.amount) / WEI;
-    const price    = priceMap[date];
-    if (!price || rewardEth <= 0) continue;
+  for (let i = 1; i < snapshots.length; i++) {
+    const prevSnap = snapshots[i - 1];
+    const currSnap = snapshots[i];
 
-    rows.push({
-      date,
-      type:          'Consensus',
-      validatorIndex: w.validator_index,
-      rewardEth,
-      ethPriceUsd:   price,
-      incomeUsd:     rewardEth * price,
-    });
+    if (!currSnap.date.startsWith(yearPrefix)) continue;
+
+    const price = priceMap[currSnap.date];
+    if (!price) continue;
+
+    for (const [idxStr, currGwei] of Object.entries(currSnap.balances)) {
+      const idx      = Number(idxStr);
+      const prevGwei = prevSnap.balances[idx] ?? 0;
+
+      // Skip activation day — prev balance 0 means validator just deposited
+      if (prevGwei === 0) continue;
+
+      const deltaGwei = currGwei - prevGwei;
+      if (deltaGwei <= 0) continue; // withdrawal sweep or no change
+
+      const rewardEth = deltaGwei / GWEI;
+      rows.push({
+        date:          currSnap.date,
+        type:          'Consensus',
+        validatorIndex: idx,
+        rewardEth,
+        ethPriceUsd:   price,
+        incomeUsd:     rewardEth * price,
+      });
+    }
   }
 
   return rows;
@@ -305,13 +394,14 @@ function calcExecutionRewards(txs, priceMap) {
 // CSV GENERATION
 // ============================================================
 
-function buildCSV(allRows, year, address) {
+function buildCSV(allRows, year, address, validatorIndices) {
   const lines = [];
   lines.push(`# Ethereum Staking Tax Report — Tax Year ${year}`);
   lines.push(`# Generated: ${new Date().toISOString()}`);
   lines.push(`# Address: ${address}`);
-  lines.push(`# Method: Blockscout withdrawal sweeps (consensus) + incoming ETH transfers (execution)`);
-  lines.push(`# Note: Consensus rewards reflect withdrawal dates (post-Shanghai, April 2023+).`);
+  lines.push(`# Validators: ${validatorIndices.join(', ')}`);
+  lines.push(`# Method: Alchemy beacon archive daily balance delta (consensus) + Blockscout incoming ETH (execution)`);
+  lines.push(`# Consensus income recognized daily at the fair market value of rewards earned each day.`);
   lines.push(`# DISCLAIMER: Not tax advice. Consult a qualified tax professional.`);
   lines.push('');
   lines.push('Date,Type,Validator Index,Reward ETH,ETH Price USD,Income USD');
@@ -328,15 +418,15 @@ function buildCSV(allRows, year, address) {
     ].join(','));
   }
 
-  const totalEth = allRows.reduce((s, r) => s + r.rewardEth, 0);
-  const totalUsd = allRows.reduce((s, r) => s + r.incomeUsd, 0);
   const consRows = allRows.filter(r => r.type === 'Consensus');
   const execRows = allRows.filter(r => r.type === 'Execution');
+  const totalEth = allRows.reduce((s, r) => s + r.rewardEth, 0);
+  const totalUsd = allRows.reduce((s, r) => s + r.incomeUsd, 0);
 
   lines.push('');
   lines.push('# Summary');
-  lines.push(`Consensus Layer Total,,,${consRows.reduce((s, r) => s + r.rewardEth, 0).toFixed(8)},,${consRows.reduce((s, r) => s + r.incomeUsd, 0).toFixed(2)}`);
-  lines.push(`Execution Layer Total,,,${execRows.reduce((s, r) => s + r.rewardEth, 0).toFixed(8)},,${execRows.reduce((s, r) => s + r.incomeUsd, 0).toFixed(2)}`);
+  lines.push(`Consensus Layer Total,,,${consRows.reduce((s,r) => s+r.rewardEth, 0).toFixed(8)},,${consRows.reduce((s,r) => s+r.incomeUsd, 0).toFixed(2)}`);
+  lines.push(`Execution Layer Total,,,${execRows.reduce((s,r) => s+r.rewardEth, 0).toFixed(8)},,${execRows.reduce((s,r) => s+r.incomeUsd, 0).toFixed(2)}`);
   lines.push(`Grand Total,,,${totalEth.toFixed(8)},,${totalUsd.toFixed(2)}`);
 
   return lines.join('\n');
@@ -359,7 +449,6 @@ function downloadCSV(csv, year) {
 // ============================================================
 
 function $(id) { return document.getElementById(id); }
-
 function setProgressLabel(text) { $('progress-label').textContent = text; }
 function setProgress(pct) { $('progress-bar').style.width = `${Math.min(100, Math.round(pct))}%`; }
 
@@ -391,22 +480,21 @@ function populateYearDropdown() {
   const sel         = $('tax-year');
   const currentYear = new Date().getFullYear();
 
-  for (let y = currentYear; y >= 2022; y--) {
+  for (let y = currentYear; y >= 2020; y--) {
     const opt = document.createElement('option');
     opt.value = y;
     opt.textContent = y;
+    if (y === currentYear - 1) opt.selected = true; // default to last full year
     sel.appendChild(opt);
   }
 
   sel.addEventListener('change', () => {
-    const y      = parseInt(sel.value);
+    const y = parseInt(sel.value);
     const noteEl = $('year-note');
-    const shanghaiYear = new Date(SHANGHAI_TS * 1000).getFullYear(); // 2023
-
     if (y === currentYear) {
-      noteEl.textContent = '(year in progress — data through most recent withdrawal)';
-    } else if (y < shanghaiYear) {
-      noteEl.textContent = '(pre-Shanghai: only execution rewards available for Sep–Dec 2022)';
+      noteEl.textContent = '(year in progress — data through yesterday)';
+    } else if (y === 2020) {
+      noteEl.textContent = '(Beacon Chain launched Dec 1 — only December data available)';
     } else {
       noteEl.textContent = '';
     }
@@ -419,7 +507,7 @@ function populateYearDropdown() {
 // RENDER RESULTS
 // ============================================================
 
-function renderResults(allRows, year, address) {
+function renderResults(allRows, year, address, validatorIndices) {
   const consRows = allRows.filter(r => r.type === 'Consensus');
   const execRows = allRows.filter(r => r.type === 'Execution');
 
@@ -428,24 +516,21 @@ function renderResults(allRows, year, address) {
   const execEth = execRows.reduce((s, r) => s + r.rewardEth, 0);
   const execUsd = execRows.reduce((s, r) => s + r.incomeUsd, 0);
 
-  $('results-year-label').textContent     = `— ${year}`;
-  $('stat-consensus-eth').textContent     = `${fmtEth(consEth)} ETH`;
-  $('stat-consensus-usd').textContent     = fmtUsd(consUsd);
-  $('stat-execution-eth').textContent     = `${fmtEth(execEth)} ETH`;
-  $('stat-execution-usd').textContent     = fmtUsd(execUsd);
-  $('stat-total-eth').textContent         = `${fmtEth(consEth + execEth)} ETH`;
-  $('stat-total-usd').textContent         = fmtUsd(consUsd + execUsd);
+  $('results-year-label').textContent = `— ${year}`;
+  $('stat-consensus-eth').textContent = `${fmtEth(consEth)} ETH`;
+  $('stat-consensus-usd').textContent = fmtUsd(consUsd);
+  $('stat-execution-eth').textContent = `${fmtEth(execEth)} ETH`;
+  $('stat-execution-usd').textContent = fmtUsd(execUsd);
+  $('stat-total-eth').textContent     = `${fmtEth(consEth + execEth)} ETH`;
+  $('stat-total-usd').textContent     = fmtUsd(consUsd + execUsd);
 
-  // Method note
   const notice = $('execution-notice');
   notice.textContent =
-    'Consensus rewards reflect the date ETH was withdrawn to your wallet ' +
-    '(post-Shanghai sweep dates), not the date each epoch was earned. ' +
-    'Execution rewards reflect the exact date of each block proposal. ' +
-    'Pre-April 2023 consensus rewards are not captured by this method.';
+    `Consensus rewards calculated from daily beacon chain balance deltas via Alchemy archive node ` +
+    `(${consRows.length} days with rewards). Income recognized at the daily closing ETH/USD price. ` +
+    `Execution rewards reflect the exact block proposal date.`;
   notice.hidden = false;
 
-  // Preview table
   const sorted = [...allRows].sort((a, b) => a.date.localeCompare(b.date));
   const tbody  = $('preview-body');
   tbody.innerHTML = '';
@@ -465,7 +550,7 @@ function renderResults(allRows, year, address) {
   $('preview-count').textContent = allRows.length.toLocaleString();
 
   $('download-btn').onclick = () => {
-    downloadCSV(buildCSV(allRows, year, address), year);
+    downloadCSV(buildCSV(allRows, year, address, validatorIndices), year);
   };
 
   showCard('results-card');
@@ -484,45 +569,70 @@ async function runCalculation(address, year) {
     // Step 1 — ETH prices
     setProgressLabel(`Fetching ETH/USD prices for ${year}…`);
     const priceMap = await fetchEthPrices(year);
-    setProgress(20);
+    setProgress(5);
 
-    // Step 2 — Consensus withdrawals (post-Shanghai only)
-    const shanghaiYear = new Date(SHANGHAI_TS * 1000).getFullYear();
-    let consensusRows = [];
+    // Step 2 — Discover validator indices from Blockscout withdrawal history
+    setProgressLabel('Discovering validator indices from withdrawal history…');
+    let validatorIndices = [];
 
-    if (year >= shanghaiYear) {
-      setProgressLabel('Fetching consensus withdrawal history…');
-      const withdrawals = await fetchWithdrawals(address, year);
-      consensusRows = calcConsensusRewards(withdrawals, priceMap);
-      setProgressLabel(`Found ${withdrawals.length} withdrawal event(s).`);
-    } else {
-      setProgressLabel('Pre-Shanghai year — skipping consensus withdrawals.');
+    const manualInput = $('validator-indices').value.trim();
+    if (manualInput) {
+      validatorIndices = manualInput
+        .split(/[\s,]+/)
+        .map(s => s.trim())
+        .filter(s => /^\d+$/.test(s))
+        .map(Number);
     }
-    setProgress(60);
 
-    // Step 3 — Execution rewards (post-merge only)
-    setProgressLabel('Fetching execution reward transactions…');
-    const execTxs    = await fetchExecutionRewards(address, year);
-    const execRows   = calcExecutionRewards(execTxs, priceMap);
-    setProgressLabel(`Found ${execTxs.length} execution reward(s).`);
-    setProgress(90);
+    if (!validatorIndices.length) {
+      validatorIndices = await discoverValidatorIndices(address);
+    }
+
+    if (!validatorIndices.length) {
+      showCard('input-card');
+      showError(
+        'Could not discover validator indices for this address. ' +
+        'Enter your validator index number(s) manually in the optional field above.'
+      );
+      return;
+    }
+
+    setProgressLabel(`Found validator(s): ${validatorIndices.join(', ')}`);
+    setProgress(10);
+
+    // Step 3 — Daily balance snapshots via Alchemy
+    setProgressLabel(`Fetching daily balances for ${year} (this takes ~1 minute)…`);
+    const snapshots = await fetchYearlyDailyBalances(validatorIndices, year, frac => {
+      setProgress(10 + frac * 70); // 10–80%
+      setProgressLabel(
+        `Fetching daily beacon balances… ${Math.round(frac * 100)}% ` +
+        `(day ${Math.round(frac * 366)}/366)`
+      );
+    });
+    setProgress(80);
+
+    // Step 4 — Calculate consensus rewards from balance deltas
+    const consensusRows = calcConsensusRewards(snapshots, priceMap, year);
+    setProgressLabel(`Consensus: ${consensusRows.length} days with rewards.`);
+    setProgress(85);
+
+    // Step 5 — Execution rewards via Blockscout
+    setProgressLabel('Fetching execution rewards from Blockscout…');
+    const execTxs  = await fetchExecutionRewards(address, year);
+    const execRows = calcExecutionRewards(execTxs, priceMap);
+    setProgressLabel(`Execution: ${execRows.length} block proposal reward(s).`);
+    setProgress(95);
 
     const allRows = [...consensusRows, ...execRows];
 
     if (!allRows.length) {
       showCard('input-card');
-      showError(
-        `No staking rewards found for ${year}. ` +
-        (year < shanghaiYear
-          ? 'Pre-April 2023 consensus rewards cannot be tracked without a beacon archive node. '
-          : '') +
-        'Double-check the address and year.'
-      );
+      showError(`No staking rewards found for ${year}. Check the address and year.`);
       return;
     }
 
     setProgress(100);
-    renderResults(allRows, year, address);
+    renderResults(allRows, year, address, validatorIndices);
 
   } catch (err) {
     if (err.message === 'CANCELLED') { showCard('input-card'); return; }
@@ -538,12 +648,21 @@ async function runCalculation(address, year) {
 document.addEventListener('DOMContentLoaded', () => {
   populateYearDropdown();
 
+  // Pre-fill Alchemy key from localStorage
+  const keyInput = $('alchemy-key');
+  keyInput.value = getAlchemyKey();
+  keyInput.addEventListener('input', () => saveAlchemyKey(keyInput.value));
+
   $('calculate-btn').addEventListener('click', async () => {
     hideError();
 
     const address = $('staking-address').value.trim();
     const year    = parseInt($('tax-year').value);
 
+    if (!getAlchemyKey()) {
+      showError('An Alchemy API key is required. Get a free one at alchemy.com.');
+      return;
+    }
     if (!address) {
       showError('Enter your withdrawal / fee recipient address.');
       return;
@@ -562,9 +681,5 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   $('cancel-btn').addEventListener('click', () => { cancelled = true; });
-
-  $('reset-btn').addEventListener('click', () => {
-    showCard('input-card');
-    hideError();
-  });
+  $('reset-btn').addEventListener('click', () => { showCard('input-card'); hideError(); });
 });

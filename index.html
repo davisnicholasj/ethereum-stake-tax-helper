@@ -17,7 +17,17 @@
   <main>
     <!-- INPUT CARD -->
     <section class="card" id="input-card">
-      <h2>Step 1 &mdash; Enter your staking address</h2>
+      <h2>Step 1 &mdash; Alchemy API key</h2>
+
+      <div class="field-group">
+        <label for="alchemy-key">
+          Alchemy API key <span class="hint">(<a href="https://www.alchemy.com" target="_blank" rel="noopener">free account at alchemy.com</a> &rarr; create app &rarr; Ethereum + Consensus Layer)</span>
+        </label>
+        <input type="password" id="alchemy-key" placeholder="alch_..." autocomplete="off" spellcheck="false" />
+        <p class="field-note">Stored only in your browser. Used only to query Alchemy's beacon archive for daily balances.</p>
+      </div>
+
+      <h2 class="step-header">Step 2 &mdash; Enter your staking address</h2>
 
       <div class="field-group">
         <label for="staking-address">
@@ -25,15 +35,20 @@
         </label>
         <input type="text" id="staking-address" placeholder="0xAbCd..." autocomplete="off" spellcheck="false" />
         <p class="field-note">
-          This is the address your staking rewards are paid to. For most solo stakers,
-          the withdrawal address and fee recipient are the same address.
-          No API key required &mdash; data sourced from
-          <a href="https://eth.blockscout.com" target="_blank" rel="noopener">Blockscout</a> and
-          <a href="https://www.coinbase.com" target="_blank" rel="noopener">Coinbase Exchange</a>.
+          Used to discover your validator(s) and fetch execution layer rewards.
+          For most solo stakers the withdrawal address and fee recipient are the same.
         </p>
       </div>
 
-      <h2 class="step-header">Step 2 &mdash; Select tax year</h2>
+      <div class="field-group">
+        <label for="validator-indices">
+          Validator index(es) <span class="hint">optional &mdash; auto-discovered if left blank (comma-separated, e.g. 23500)</span>
+        </label>
+        <input type="text" id="validator-indices" placeholder="23500, 67890" autocomplete="off" spellcheck="false" />
+        <p class="field-note">Required for pre-2023 years or if auto-discovery fails.</p>
+      </div>
+
+      <h2 class="step-header">Step 3 &mdash; Select tax year</h2>
 
       <div class="field-group field-inline">
         <label for="tax-year">Tax year</label>
@@ -116,7 +131,7 @@
     <p>
       <strong>Disclaimer:</strong> This tool is provided for informational purposes only and does not constitute tax advice.
       Consult a qualified tax professional for guidance specific to your situation.
-      Consensus rewards are reported at withdrawal date (post-April 2023 only).
+      Consensus rewards calculated from daily beacon chain balance deltas (Alchemy archive). Execution rewards from Blockscout. Prices from Coinbase Exchange.
       Capital gains from ETH disposal are outside the scope of this tool.
     </p>
     <p class="footer-credit">
